@@ -10,13 +10,11 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.bitcoinj.core.Transaction;
 import org.qortal.api.ApiError;
-import org.qortal.crosschain.LocalWalletSupport;
 import org.qortal.api.ApiErrors;
 import org.qortal.api.ApiExceptionFactory;
 import org.qortal.api.Security;
 import org.qortal.api.model.crosschain.AddressRequest;
 import org.qortal.api.model.crosschain.DigibyteSendRequest;
-import org.qortal.api.model.crosschain.ForeignCoinStatus;
 import org.qortal.crosschain.AddressInfo;
 import org.qortal.crosschain.ChainableServer;
 import org.qortal.crosschain.ElectrumX;
@@ -26,13 +24,14 @@ import org.qortal.crosschain.ServerConnectionInfo;
 import org.qortal.crosschain.ServerInfo;
 import org.qortal.crosschain.SimpleTransaction;
 import org.qortal.crosschain.ServerConfigurationInfo;
-import org.qortal.settings.Settings;
 
 import javax.servlet.http.HttpServletRequest;
-import javax.ws.rs.*;
+import javax.ws.rs.GET;
+import javax.ws.rs.HeaderParam;
+import javax.ws.rs.POST;
+import javax.ws.rs.Path;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.MediaType;
-import javax.ws.rs.core.Response;
 import java.util.List;
 
 @Path("/crosschain/dgb")
@@ -41,119 +40,6 @@ public class CrossChainDigibyteResource {
 
 	@Context
 	HttpServletRequest request;
-
-    @GET
-    @Path("/status")
-    @Operation(
-        summary = "Returns wallet status, connected server count and known server count",
-        description = "Returns the status of the wallet and the number of electrumX servers available/connected",
-        responses = {
-           @ApiResponse(
-              content = @Content(
-                 schema = @Schema(
-                    implementation = ForeignCoinStatus.class
-                 )
-              )
-           )
-        }
-    )	
-	public ForeignCoinStatus getDigibyteStatus() {
-        Digibyte digibyte = Digibyte.getInstance();
-        boolean isEnabled = digibyte != null;
-		int connections = 0;
-        int known = 0;
-		if (isEnabled && digibyte.getBlockchainProvider() instanceof ElectrumX) {
-			connections = ((ElectrumX) digibyte.getBlockchainProvider()).getConnectedServerCount();
-            known = ((ElectrumX) digibyte.getBlockchainProvider()).getKnownServerCount();
-
-		}
-
-		return new ForeignCoinStatus(isEnabled, connections, known);
-    }
-
-	@POST
-	@Path("/start")
-	@Operation(
-			summary = "Start Digibyte Electrum Connections",
-			description = "Start Digibyte Electrum Connections",
-			responses = {
-					@ApiResponse(
-							description = "true if Digibyte Wallet Started",
-							content = @Content(
-									schema = @Schema(
-											type = "string"
-									)
-							)
-					)
-			}
-	)
-	@SecurityRequirement(name = "apiKey")
-	public String startDigibyteSingleton(
-			@HeaderParam(Security.API_KEY_HEADER) String apiKey) {
-
-		Security.checkApiCallAllowed(request);
-		Settings.getInstance().enableWallet("DGB");
-		Digibyte digibyte = Digibyte.getInstance();
-
-		try {
-			Thread.sleep(100);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-		}
-
-		boolean started = digibyte != null;
-
-		return Boolean.toString(started);
-	}
-
-
-    @POST
-    @Path("/wallet/public/spend-context")
-    @javax.ws.rs.Produces(MediaType.APPLICATION_JSON)
-    @SecurityRequirement(name = "apiKey")
-    public org.qortal.api.model.crosschain.LocalWalletResponse publicSpendContext(org.qortal.api.model.crosschain.ForeignWalletRequest data) {
-        Security.checkApiCallAllowed(request);
-        try {
-            if (data == null) throw new IllegalArgumentException();
-            return new org.qortal.api.model.crosschain.LocalWalletResponse(LocalWalletSupport.spendContext(Digibyte.getInstance(), data.xpub58, data.expectedChainId));
-        } catch (IllegalArgumentException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
-        } catch (ForeignBlockchainException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE);
-        }
-    }
-
-    @POST
-    @Path("/wallet/public/transaction-status")
-    @javax.ws.rs.Produces(MediaType.APPLICATION_JSON)
-    @SecurityRequirement(name = "apiKey")
-    public org.qortal.api.model.crosschain.LocalWalletResponse publicTransactionStatus(org.qortal.api.model.crosschain.ForeignWalletRequest data) {
-        Security.checkApiCallAllowed(request);
-        try {
-            if (data == null) throw new IllegalArgumentException();
-            return new org.qortal.api.model.crosschain.LocalWalletResponse(LocalWalletSupport.transactionStatus(Digibyte.getInstance(), data.txId, data.expectedChainId));
-        } catch (IllegalArgumentException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
-        } catch (ForeignBlockchainException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE);
-        }
-    }
-
-    @POST
-    @Path("/send/broadcast")
-    @javax.ws.rs.Produces(MediaType.TEXT_PLAIN)
-    @SecurityRequirement(name = "apiKey")
-    public String broadcastSignedSpend(org.qortal.api.model.crosschain.ForeignWalletRequest data) {
-        Security.checkApiCallAllowed(request);
-        try {
-            if (data == null) throw new IllegalArgumentException();
-            return LocalWalletSupport.broadcast(Digibyte.getInstance(), data.rawTransactionHex, data.expectedChainId);
-        } catch (IllegalArgumentException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
-        } catch (ForeignBlockchainException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE);
-        }
-    }
 
 	@GET
 	@Path("/height")
@@ -346,21 +232,21 @@ public class CrossChainDigibyteResource {
 		if (!digibyte.isValidDeterministicKey(digibyteSendRequest.xprv58))
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_PRIVATE_KEY);
 
-		try {
-			Transaction spendTransaction = digibyte.buildSpend(digibyteSendRequest.xprv58,
+		Transaction spendTransaction = digibyte.buildSpend(digibyteSendRequest.xprv58,
 				digibyteSendRequest.receivingAddress,
 				digibyteSendRequest.digibyteAmount,
 				digibyteSendRequest.feePerByte);
 
-			if (spendTransaction == null)
-				throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_BALANCE_ISSUE);
+		if (spendTransaction == null)
+			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_BALANCE_ISSUE);
 
+		try {
 			digibyte.broadcastTransaction(spendTransaction);
-			return spendTransaction.getTxId().toString();
 		} catch (ForeignBlockchainException e) {
-			throw ApiExceptionFactory.INSTANCE.createCustomException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE, e.getMessage());
+			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE);
 		}
 
+		return spendTransaction.getTxId().toString();
 	}
 
 	@GET
@@ -534,7 +420,7 @@ public class CrossChainDigibyteResource {
 			}
 
 	)
-	@ApiErrors({ApiError.INVALID_DATA, ApiError.UNAUTHORIZED})
+	@ApiErrors({ApiError.INVALID_DATA})
 	@SecurityRequirement(name = "apiKey")
 	public ServerConnectionInfo setCurrentServer(@HeaderParam(Security.API_KEY_HEADER) String apiKey, ServerInfo serverInfo) {
 		Security.checkApiCallAllowed(request);
@@ -542,14 +428,7 @@ public class CrossChainDigibyteResource {
 		if( serverInfo.getConnectionType() == null ||
 				serverInfo.getHostName() == null) throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_DATA);
 		try {
-			ServerConnectionInfo serverConnectionInfo = CrossChainUtils.setCurrentServer(Digibyte.getInstance(), serverInfo);
-
-			if( serverConnectionInfo != null ) {
-				return serverConnectionInfo;
-			}
-			else {
-				throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.UNAUTHORIZED);
-			}
+			return CrossChainUtils.setCurrentServer( Digibyte.getInstance(), serverInfo );
 		}
 		catch (IllegalArgumentException e) {
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_DATA);
@@ -623,10 +502,10 @@ public class CrossChainDigibyteResource {
 	}
 
 	@GET
-	@Path("/feerequired")
+	@Path("/feeceiling")
 	@Operation(
-			summary = "The total fee required for unlocking DGB to the trade offer creator.",
-			description = "This is in sats for a transaction that is approximately 309 bytes in size.",
+			summary = "Returns Digibyte fee per Kb.",
+			description = "Returns Digibyte fee per Kb.",
 			responses = {
 					@ApiResponse(
 							content = @Content(
@@ -637,21 +516,17 @@ public class CrossChainDigibyteResource {
 					)
 			}
 	)
-	public String getDigibyteFeeRequired() {
+	public String getDigibyteFeeCeiling() {
 		Digibyte digibyte = Digibyte.getInstance();
 
-		try {
-			return String.valueOf(org.qortal.crosschain.BitcoinyHtlcFees.fundingReserve(digibyte, null));
-		} catch (ForeignBlockchainException e) {
-			throw ApiExceptionFactory.INSTANCE.createCustomException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE, e.getMessage());
-		}
+		return String.valueOf(digibyte.getFeeCeiling());
 	}
 
 	@POST
-	@Path("/updatefeerequired")
+	@Path("/updatefeeceiling")
 	@Operation(
-			summary = "The total fee required for unlocking DGB to the trade offer creator.",
-			description = "Configured absolute HTLC spending-fee floor in atomic coin units; the current required reserve can be higher.",
+			summary = "Sets Digibyte fee ceiling.",
+			description = "Sets Digibyte fee ceiling.",
 			requestBody = @RequestBody(
 					required = true,
 					content = @Content(
@@ -670,13 +545,13 @@ public class CrossChainDigibyteResource {
 			}
 	)
 	@ApiErrors({ApiError.INVALID_PRIVATE_KEY, ApiError.INVALID_CRITERIA})
-	public String setDigibyteFeeRequired(@HeaderParam(Security.API_KEY_HEADER) String apiKey, String fee) {
+	public String setDigibyteFeeCeiling(@HeaderParam(Security.API_KEY_HEADER) String apiKey, String fee) {
 		Security.checkApiCallAllowed(request);
 
 		Digibyte digibyte = Digibyte.getInstance();
 
 		try {
-			return CrossChainUtils.setFeeRequired(digibyte, fee);
+			return CrossChainUtils.setFeeCeiling(digibyte, fee);
 		}
 		catch (IllegalArgumentException e) {
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);

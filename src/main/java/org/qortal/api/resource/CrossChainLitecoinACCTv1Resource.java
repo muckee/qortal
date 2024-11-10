@@ -14,7 +14,6 @@ import org.qortal.api.ApiExceptionFactory;
 import org.qortal.api.Security;
 import org.qortal.api.model.CrossChainSecretRequest;
 import org.qortal.crosschain.AcctMode;
-import org.qortal.crosschain.TradeBacking;
 import org.qortal.crosschain.LitecoinACCTv1;
 import org.qortal.crypto.Crypto;
 import org.qortal.data.at.ATData;
@@ -92,8 +91,7 @@ public class CrossChainLitecoinACCTv1Resource {
 			ATData atData = fetchAtDataWithChecking(repository, secretRequest.atAddress);
 			CrossChainTradeData crossChainTradeData = LitecoinACCTv1.getInstance().populateTradeData(repository, atData);
 
-			if (!TradeBacking.usable(atData, crossChainTradeData, AcctMode.TRADING)
-					|| !TradeBacking.hasRedemptionWindow(repository, crossChainTradeData))
+			if (crossChainTradeData.mode != AcctMode.TRADING)
 				throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
 
 			byte[] partnerPublicKey = new PrivateKeyAccount(null, partnerPrivateKey).getPublicKey();
@@ -115,8 +113,7 @@ public class CrossChainLitecoinACCTv1Resource {
 
 			// reset repository state to prevent deadlock
 			repository.discardChanges();
-			ValidationResult result = TradeBacking.submitManualRedemption(repository, LitecoinACCTv1.getInstance(),
-					crossChainTradeData, partnerAddress, secretRequest.secret, messageTransaction);
+			ValidationResult result = messageTransaction.importAsUnconfirmed();
 
 			if (result != ValidationResult.OK)
 				throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.TRANSACTION_INVALID);

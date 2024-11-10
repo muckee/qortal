@@ -415,9 +415,6 @@ public class ForeignFeesManager implements Listener {
 
                     ATData atData = repository.getATRepository().fromATAddress(atAddress);
 
-                    // if AT data is not available, then continue on to the next AT
-                    if( atData == null ) continue;
-
                     LOGGER.debug("verify signer for atAddress = " + atAddress);
 
                     // determine if the creator authorized the foreign fee
@@ -750,14 +747,7 @@ public class ForeignFeesManager implements Listener {
             List<TradeBotData> tradeOffersWaiting
                     = allTradeBotData.stream()
                     .filter(d -> d.getStateValue() == TradeStates.State.BOB_WAITING_FOR_MESSAGE.value)
-                    .filter(d -> {
-                        ACCT acct = SupportedBlockchain.getAcctByName(d.getAcctName());
-                        if (acct == null) {
-                            LOGGER.warn("Skipping unsupported tradebot acctName: {} (AT: {})", d.getAcctName(), d.getAtAddress());
-                            return false;
-                        }
-                        return acct.getBlockchain().equals(bitcoiny);
-                    })
+                    .filter(d -> SupportedBlockchain.getAcctByName( d.getAcctName() ).getBlockchain().equals( bitcoiny ))
                     .collect(Collectors.toList());
 
             LOGGER.debug("trade offers waiting: count = " + tradeOffersWaiting.size());
