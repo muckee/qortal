@@ -23,7 +23,7 @@ public class Pay {
 		System.exit(1);
 	}
 
-	public static void main(String[] args) throws org.qortal.crosschain.ForeignBlockchainException {
+	public static void main(String[] args) {
 		if (args.length < 4 || args.length > 4)
 			usage(null);
 

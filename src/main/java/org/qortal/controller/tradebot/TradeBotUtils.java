@@ -7,11 +7,9 @@ import org.qortal.account.PrivateKeyAccount;
 import org.qortal.api.resource.CrossChainUtils;
 import org.qortal.crosschain.ACCT;
 import org.qortal.crosschain.Bitcoiny;
-import org.qortal.crosschain.BitcoinyHtlcFees;
 import org.qortal.crosschain.BitcoinyHTLC;
 import org.qortal.crosschain.ForeignBlockchainException;
 import org.qortal.crypto.Crypto;
-import org.qortal.crosschain.TradeBacking;
 import org.qortal.data.crosschain.CrossChainTradeData;
 import org.qortal.data.crosschain.TradeBotData;
 import org.qortal.data.transaction.MessageTransactionData;
@@ -29,7 +27,6 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 import org.qortal.controller.tradebot.TradeStates.State;
 
@@ -85,22 +82,11 @@ public class TradeBotUtils {
             String foreignKey,
             Bitcoiny bitcoiny) throws DataException {
 
-        java.util.Set<String> addresses = new java.util.HashSet<>();
-        if (crossChainTradeDataList.isEmpty())
-            return AcctTradeBot.ResponseResult.INVALID_OFFER;
-        for (CrossChainTradeData offer : crossChainTradeDataList)
-            if (offer == null || !addresses.add(offer.qortalAtAddress))
-                return AcctTradeBot.ResponseResult.INVALID_OFFER;
-
-        for (CrossChainTradeData offer : crossChainTradeDataList)
-            if (!TradeBacking.currentOffer(repository, acct, offer))
-                return AcctTradeBot.ResponseResult.INVALID_OFFER;
-
         // Check we have enough funds via foreignKey to fund P2SH to cover expectedForeignAmount
         long now = NTP.getTime();
         long p2shFee;
         try {
-            p2shFee = BitcoinyHtlcFees.fundingReserve(bitcoiny, now);
+            p2shFee = bitcoiny.getP2shFee(now);
         } catch (ForeignBlockchainException e) {
             LOGGER.debug("Couldn't estimate blockchain transaction fees?");
             return AcctTradeBot.ResponseResult.NETWORK_ISSUE;
@@ -150,6 +136,10 @@ public class TradeBotUtils {
                     crossChainTradeData.expectedForeignAmount,
                     foreignKey, null, lockTimeA, receivingPublicKeyHash);
 
+            // Attempt to backup the trade bot data
+            // Include tradeBotData as an additional parameter, since it's not in the repository yet
+            TradeBot.backupTradeBotData(repository, Arrays.asList(tradeBotData));
+
             // Fee for redeem/refund is subtracted from P2SH-A balance.
             // Do not include fee for funding transaction as this is covered by buildSpend()
             long amountA = crossChainTradeData.expectedForeignAmount + p2shFee /*redeeming/refunding P2SH-A*/;
@@ -163,22 +153,12 @@ public class TradeBotUtils {
             dataToProcess.add(new DataCombiner(crossChainTradeData, tradeBotData, p2shAddress));
         }
 
-        // Attempt to backup the trade bot data
-        // Include tradeBotData as an additional parameter, since it's not in the repository yet
-        TradeBot.backupTradeBotData(repository, dataToProcess.stream().map( data -> data.tradeBotData).collect(Collectors.toList()));
-
         // Build transaction for funding P2SH-A
-        Transaction p2shFundingTransaction;
-        try { p2shFundingTransaction = bitcoiny.buildSpendMultiple(foreignKey, valueByP2shAddress, null); }
-        catch (ForeignBlockchainException e) { return AcctTradeBot.ResponseResult.NETWORK_ISSUE; }
+        Transaction p2shFundingTransaction = bitcoiny.buildSpendMultiple(foreignKey, valueByP2shAddress, null);
         if (p2shFundingTransaction == null) {
             LOGGER.debug("Unable to build P2SH-A funding transaction - lack of funds?");
             return AcctTradeBot.ResponseResult.BALANCE_ISSUE;
         }
-
-        for (CrossChainTradeData offer : crossChainTradeDataList)
-            if (!TradeBacking.currentOffer(repository, acct, offer))
-                return AcctTradeBot.ResponseResult.INVALID_OFFER;
 
         try {
             bitcoiny.broadcastTransaction(p2shFundingTransaction);

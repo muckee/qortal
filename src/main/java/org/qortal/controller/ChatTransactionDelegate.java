@@ -12,6 +12,7 @@ import org.qortal.data.chat.ChatMessage;
 import org.qortal.data.group.GroupData;
 import org.qortal.data.group.GroupMemberData;
 import org.qortal.data.transaction.ChatTransactionData;
+import org.qortal.data.transaction.TransactionData;
 import org.qortal.group.Group;
 import org.qortal.repository.ChatRepository;
 import org.qortal.repository.DataException;
@@ -266,14 +267,6 @@ public class ChatTransactionDelegate implements ChatRepository {
     private final Map<String, List<Integer>> groupIdsByAddress;
 
     /**
-     * Group Refresh Lock
-     *
-     * Prevents an older periodic database snapshot from overwriting a newer
-     * snapshot loaded after a block has been committed.
-     */
-    private final Object groupRefreshLock = new Object();
-
-    /**
      * Cleanup Scheduler
      *
      * A scheduler that periodically removes verified chats.
@@ -347,9 +340,9 @@ public class ChatTransactionDelegate implements ChatRepository {
         this.balanceDataScheduler = Executors.newScheduledThreadPool(1);
         this.balanceDataScheduler.scheduleWithFixedDelay(this::processBalances, 5, 5, TimeUnit.MINUTES);
 
-        refreshGroups();
+        processGroups();
         this.groupDataScheduler = Executors.newScheduledThreadPool(1);
-        this.groupDataScheduler.scheduleWithFixedDelay(this::refreshGroupsAndNotify, 6, 5, TimeUnit.MINUTES);
+        this.groupDataScheduler.scheduleWithFixedDelay(this::processGroups, 6, 5, TimeUnit.MINUTES);
 
         cleanup();
         this.cleanupScheduler = Executors.newScheduledThreadPool(1);
@@ -505,22 +498,6 @@ public class ChatTransactionDelegate implements ChatRepository {
     }
 
     /**
-     * Get Primary Name By Owner
-     *
-     * @return owner address -> primary name
-     */
-    public Map<String, String> getPrimaryNameByOwner() {
-
-        Map<String, String> valuesByKey;
-        synchronized (nameDataLock) {
-
-            valuesByKey = new HashMap<>(this.primaryNameByOwner);
-        }
-
-        return valuesByKey;
-    }
-
-    /**
      * Process Balances
      *
      * Get all the account balances from the database repository and sets them to the balances by address map.
@@ -553,67 +530,42 @@ public class ChatTransactionDelegate implements ChatRepository {
     /**
      * Process Groups
      *
-     * Gets all groups and memberships from the database repository and installs
-     * them as the current active-chat membership snapshot.
+     * Gets all the groups and group members from the database repository and sets them to the balances by address map.
      */
-    private boolean refreshGroups() {
-        synchronized (this.groupRefreshLock) {
-            try {
-                List<GroupMemberData> collectedMemberships;
-                List<GroupData> collectedGroups;
+    private void processGroups() {
 
-                try( final Repository repository = RepositoryManager.getRepository()) {
-                    collectedGroups = repository.getGroupRepository().getAllGroups();
-                    collectedMemberships = repository.getGroupRepository().getAllGroupMemberships();
-                }
+        List<GroupMemberData> collectedMemberships;
+        List<GroupData> collectedGroups;
 
-                Map<Integer, GroupData> mappedGroups
-                        = collectedGroups.stream().collect(Collectors.toMap(GroupData::getGroupId, Function.identity()));
+        try( final Repository repository = RepositoryManager.getRepository()) {
 
-                Map<String, List<Integer>> mappedMemberships = collectedMemberships.stream()
-                        .collect(Collectors.groupingBy(
-                                GroupMemberData::getMember,
-                                Collectors.mapping(GroupMemberData::getGroupId, Collectors.toList())
-                        ));
-
-                // Stable ordering makes snapshot comparison independent of database row order.
-                mappedMemberships.values().forEach(groupIds -> groupIds.sort(Integer::compareTo));
-
-                boolean membershipsChanged;
-                synchronized (this.groupDataLock) {
-                    membershipsChanged = !this.groupIdsByAddress.equals(mappedMemberships);
-
-                    this.groupById.clear();
-                    this.groupById.putAll(mappedGroups);
-
-                    this.groupIdsByAddress.clear();
-                    this.groupIdsByAddress.putAll(mappedMemberships);
-                }
-
-                LOGGER.info("processed groups {} groups {} addresses", mappedGroups.size(), mappedMemberships.size());
-                return membershipsChanged;
-            } catch (Exception e) {
-                // ScheduledExecutorService suppresses future runs if a task throws.
-                LOGGER.error("unable to refresh group data", e);
-                return false;
-            }
-        }
-    }
-
-    /**
-     * Refresh group membership from committed repository state, then notify
-     * active-chat websocket listeners if the membership snapshot changed.
-     */
-    public void refreshGroupsAndNotify() {
-        if (!refreshGroups())
+            collectedGroups = repository.getGroupRepository().getAllGroups();
+            collectedMemberships = repository.getGroupRepository().getAllGroupMemberships();
+        } catch (DataException e) {
+            LOGGER.error(e.getMessage(), e);
             return;
-
-        try {
-            ChatNotifier.getInstance().onGroupMembershipChange();
-        } catch (RuntimeException e) {
-            // Keep the periodic refresh alive even if a websocket listener fails.
-            LOGGER.error("unable to notify active-chat listeners of group membership changes", e);
         }
+
+        Map<Integer, GroupData> mappedGroups
+                = collectedGroups.stream().collect(Collectors.toMap(GroupData::getGroupId, Function.identity()));
+
+        Map<String, List<Integer>> mappedMemberships = collectedMemberships.stream()
+                .collect(Collectors.groupingBy(
+                        GroupMemberData::getMember,  // The key mapper (function to extract the key)
+                        Collectors.mapping(           // The downstream collector
+                                GroupMemberData::getGroupId, // The value mapper (function to extract the value)
+                                Collectors.toList()       // Collect the mapped values into a List
+                        )
+                ));
+        synchronized (this.groupDataLock) {
+            this.groupById.clear();
+            this.groupById.putAll(mappedGroups);
+
+            this.groupIdsByAddress.clear();
+            this.groupIdsByAddress.putAll(mappedMemberships);
+        }
+
+        LOGGER.info("processed groups {} groups {} addresses", mappedGroups.size(), mappedMemberships.size());
     }
 
     /**
@@ -635,7 +587,7 @@ public class ChatTransactionDelegate implements ChatRepository {
 
             synchronized (this.chatDataLock) {
                 // if chat has not been validated and is valid, then add to validated chats
-                if (!this.validatedChats.contains(chat) && isValid(chat, true, true) == Transaction.ValidationResult.OK) {
+                if (!this.validatedChats.contains(chat) && isValid(chat, true) == Transaction.ValidationResult.OK) {
                     this.validatedChats.add(chat);
                     mapChat(chat);
                     Controller.getInstance().onNewTransaction(chat);
@@ -651,12 +603,11 @@ public class ChatTransactionDelegate implements ChatRepository {
      * member status of the sender.
      *
      * @param chatTransactionData the chat data
-     * @param checkBlocking       true to check is the sender is on any block lists, otherwise false
-     * @param signed true if signed, otherwise false
+     * @param checkBlocking true to check is the sender is on any block lists, otherwise false
      *
      * @return the validation result
      */
-    public Transaction.ValidationResult isValid(ChatTransactionData chatTransactionData, boolean checkBlocking, boolean signed)  {
+    public Transaction.ValidationResult isValid(ChatTransactionData chatTransactionData, boolean checkBlocking)  {
 
         long cutoffTimestamp = NTP.getTime() - BlockChain.getInstance().getTransactionExpiryPeriod();
 
@@ -702,8 +653,8 @@ public class ChatTransactionDelegate implements ChatRepository {
             return Transaction.ValidationResult.TOO_MANY_UNCONFIRMED;
         }
 
-        // signature and memory proof of work validation for signed messages
-        if (signed && !isSignatureValid(chatTransactionData))
+        // signature and memory proof of work validation
+        if (!isSignatureValid(chatTransactionData))
             return Transaction.ValidationResult.INVALID_TIMESTAMP_SIGNATURE;
 
         // group validation, zero is also valid and used for direct messages

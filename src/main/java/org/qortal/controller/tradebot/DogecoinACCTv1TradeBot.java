@@ -252,9 +252,6 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 	 * @throws DataException
 	 */
 	public ResponseResult startResponse(Repository repository, ATData atData, ACCT acct, CrossChainTradeData crossChainTradeData, String xprv58, String receivingAddress) throws DataException {
-		if (!TradeBacking.currentOffer(repository, acct, crossChainTradeData))
-			return ResponseResult.INVALID_OFFER;
-
 		byte[] tradePrivateKey = TradeBot.generateTradePrivateKey();
 		byte[] secretA = TradeBot.generateSecret();
 		byte[] hashOfSecretA = Crypto.hash160(secretA);
@@ -287,7 +284,7 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 		// Check we have enough funds via xprv58 to fund P2SH to cover expectedForeignAmount
 		long p2shFee;
 		try {
-			p2shFee = BitcoinyHtlcFees.fundingReserve(Dogecoin.getInstance(), now);
+			p2shFee = Dogecoin.getInstance().getP2shFee(now);
 		} catch (ForeignBlockchainException e) {
 			LOGGER.debug("Couldn't estimate Dogecoin fees?");
 			return ResponseResult.NETWORK_ISSUE;
@@ -302,16 +299,11 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 		String p2shAddress = Dogecoin.getInstance().deriveP2shAddress(redeemScriptBytes);
 
 		// Build transaction for funding P2SH-A
-		Transaction p2shFundingTransaction;
-		try { p2shFundingTransaction = Dogecoin.getInstance().buildSpend(tradeBotData.getForeignKey(), p2shAddress, amountA); }
-		catch (ForeignBlockchainException e) { return ResponseResult.NETWORK_ISSUE; }
+		Transaction p2shFundingTransaction = Dogecoin.getInstance().buildSpend(tradeBotData.getForeignKey(), p2shAddress, amountA);
 		if (p2shFundingTransaction == null) {
 			LOGGER.debug("Unable to build P2SH-A funding transaction - lack of funds?");
 			return ResponseResult.BALANCE_ISSUE;
 		}
-
-		if (!TradeBacking.currentOffer(repository, acct, crossChainTradeData))
-			return ResponseResult.INVALID_OFFER;
 
 		try {
 			Dogecoin.getInstance().broadcastTransaction(p2shFundingTransaction);
@@ -533,8 +525,8 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 			String p2shAddressA = dogecoin.deriveP2shAddress(redeemScriptA);
 
 			long feeTimestamp = calcFeeTimestamp(lockTimeA, crossChainTradeData.tradeTimeout);
-			// Require a sufficient reserve before committing QORT to a new trade.
-			final long minimumAmountA = Math.addExact(tradeBotData.getForeignAmount(), BitcoinyHtlcFees.fundingReserve(dogecoin, feeTimestamp));
+			long p2shFee = Dogecoin.getInstance().getP2shFee(feeTimestamp);
+			final long minimumAmountA = tradeBotData.getForeignAmount() + p2shFee;
 
 			BitcoinyHTLC.Status htlcStatusA = BitcoinyHTLC.determineHtlcStatus(dogecoin.getBlockchainProvider(), p2shAddressA, minimumAmountA);
 
@@ -560,8 +552,6 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 					// Fall-through out of switch...
 					break;
 			}
-
-			BitcoinyHtlcFees.uniqueFunding(dogecoin.getUnspentOutputs(p2shAddressA, false), redeemScriptA, minimumAmountA);
 
 			// Good to go - send MESSAGE to AT
 
@@ -634,7 +624,9 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 			byte[] redeemScriptA = BitcoinyHTLC.buildScript(tradeBotData.getTradeForeignPublicKeyHash(), lockTimeA, crossChainTradeData.creatorForeignPKH, tradeBotData.getHashOfSecret());
 			String p2shAddressA = dogecoin.deriveP2shAddress(redeemScriptA);
 
-			long minimumAmountA = crossChainTradeData.expectedForeignAmount;
+			long feeTimestamp = calcFeeTimestamp(lockTimeA, crossChainTradeData.tradeTimeout);
+			long p2shFee = Dogecoin.getInstance().getP2shFee(feeTimestamp);
+			long minimumAmountA = crossChainTradeData.expectedForeignAmount + p2shFee;
 
 			BitcoinyHTLC.Status htlcStatusA = BitcoinyHTLC.determineHtlcStatus(dogecoin.getBlockchainProvider(), p2shAddressA, minimumAmountA);
 
@@ -696,8 +688,6 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 		// Send 'redeem' MESSAGE to AT using both secret
 		byte[] secretA = tradeBotData.getSecret();
 		String qortalReceivingAddress = Base58.encode(tradeBotData.getReceivingAccountInfo()); // Actually contains whole address, not just PKH
-		if (!TradeBacking.canRedeem(repository, tradeBotData))
-			return;
 		byte[] messageData = DogecoinACCTv1.buildRedeemMessage(secretA, qortalReceivingAddress);
 		String messageRecipient = tradeBotData.getAtAddress();
 
@@ -714,8 +704,9 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 
 			// Reset repository state to prevent deadlock
 			repository.discardChanges();
+
 			if (messageTransaction.isSignatureValid()) {
-				ValidationResult result = TradeBacking.submitRedemption(repository, tradeBotData, messageTransaction);
+				ValidationResult result = messageTransaction.importAsUnconfirmed();
 
 				if (result != ValidationResult.OK) {
 					LOGGER.warn(() -> String.format("Unable to send MESSAGE to AT %s: %s", messageRecipient, result.name()));
@@ -779,7 +770,9 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 		String p2shAddressA = dogecoin.deriveP2shAddress(redeemScriptA);
 
 		// Fee for redeem/refund is subtracted from P2SH-A balance.
-		long minimumAmountA = crossChainTradeData.expectedForeignAmount;
+		long feeTimestamp = calcFeeTimestamp(lockTimeA, crossChainTradeData.tradeTimeout);
+		long p2shFee = Dogecoin.getInstance().getP2shFee(feeTimestamp);
+		long minimumAmountA = crossChainTradeData.expectedForeignAmount + p2shFee;
 		BitcoinyHTLC.Status htlcStatusA = BitcoinyHTLC.determineHtlcStatus(dogecoin.getBlockchainProvider(), p2shAddressA, minimumAmountA);
 
 		switch (htlcStatusA) {
@@ -803,7 +796,7 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 				ECKey redeemKey = ECKey.fromPrivate(tradeBotData.getTradePrivateKey());
 				List<TransactionOutput> fundingOutputs = dogecoin.getUnspentOutputs(p2shAddressA, false);
 
-				Transaction p2shRedeemTransaction = BitcoinyHtlcFees.buildRedeemTransaction(dogecoin, redeemAmount, redeemKey,
+				Transaction p2shRedeemTransaction = BitcoinyHTLC.buildRedeemTransaction(dogecoin.getNetworkParameters(), redeemAmount, redeemKey,
 						fundingOutputs, redeemScriptA, secretA, receivingAccountInfo);
 
 				dogecoin.broadcastTransaction(p2shRedeemTransaction);
@@ -840,7 +833,9 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 		String p2shAddressA = dogecoin.deriveP2shAddress(redeemScriptA);
 
 		// Fee for redeem/refund is subtracted from P2SH-A balance.
-		long minimumAmountA = crossChainTradeData.expectedForeignAmount;
+		long feeTimestamp = calcFeeTimestamp(lockTimeA, crossChainTradeData.tradeTimeout);
+		long p2shFee = Dogecoin.getInstance().getP2shFee(feeTimestamp);
+		long minimumAmountA = crossChainTradeData.expectedForeignAmount + p2shFee;
 		BitcoinyHTLC.Status htlcStatusA = BitcoinyHTLC.determineHtlcStatus(dogecoin.getBlockchainProvider(), p2shAddressA, minimumAmountA);
 
 		switch (htlcStatusA) {
@@ -869,7 +864,7 @@ public class DogecoinACCTv1TradeBot implements AcctTradeBot {
 				String receiveAddress = dogecoin.getUnusedReceiveAddress(tradeBotData.getForeignKey());
 				Address receiving = Address.fromString(dogecoin.getNetworkParameters(), receiveAddress);
 
-				Transaction p2shRefundTransaction = BitcoinyHtlcFees.buildRefundTransaction(dogecoin, refundAmount, refundKey,
+				Transaction p2shRefundTransaction = BitcoinyHTLC.buildRefundTransaction(dogecoin.getNetworkParameters(), refundAmount, refundKey,
 						fundingOutputs, redeemScriptA, lockTimeA, receiving.getHash());
 
 				dogecoin.broadcastTransaction(p2shRefundTransaction);

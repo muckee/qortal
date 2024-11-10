@@ -11,21 +11,12 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
-import java.lang.management.LockInfo;
-import java.lang.management.MonitorInfo;
 import java.lang.management.ThreadInfo;
-import java.lang.management.ThreadMXBean;
 import java.text.SimpleDateFormat;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 public class ThreadDumpScheduler {
 
@@ -38,8 +29,6 @@ public class ThreadDumpScheduler {
 
     private ScheduledExecutorService scheduler;
     private File threadDumpDir;
-
-    private Map<Long, Long> cpuTimeById = new HashMap<>();
 
     private static ThreadDumpScheduler singleton;
 
@@ -99,8 +88,7 @@ public class ThreadDumpScheduler {
             File threadDumpFile = new File(threadDumpDir, fileName);
             
             // Get the thread dump
-            ThreadMXBean threadMXBean = ManagementFactory.getThreadMXBean();
-            ThreadInfo[] threadInfos = threadMXBean.dumpAllThreads(true, true);
+            ThreadInfo[] threadInfos = ManagementFactory.getThreadMXBean().dumpAllThreads(true, true);
 
             // Write to file
             try (BufferedWriter writer = new BufferedWriter(new FileWriter(threadDumpFile))) {
@@ -122,40 +110,9 @@ public class ThreadDumpScheduler {
                 writer.newLine();
                 writer.newLine();
 
-                writer.write("Available Processors: " + Runtime.getRuntime().availableProcessors());
-                writer.newLine();
-                writer.newLine();
-
-                Map<Long, Long> cpuTimeLapsedById = new HashMap<>(threadInfos.length);
-                Map<Long, ThreadInfo> infoById = new HashMap<>(threadInfos.length);
-
                 // Write each thread's information
                 for (ThreadInfo threadInfo : threadInfos) {
-                    long cpuTime = threadMXBean.getThreadCpuTime(threadInfo.getThreadId());
-                    long cpuTimeLapsed = cpuTime - this.cpuTimeById.getOrDefault(threadInfo.getThreadId(), 0L);
-                    this.cpuTimeById.put(threadInfo.getThreadId(), cpuTime);
-                    cpuTimeLapsedById.put(threadInfo.getThreadId(), cpuTimeLapsed);
-                    infoById.put(threadInfo.getThreadId(), threadInfo);
-                }
-
-                List<Long> threadIds
-                    = cpuTimeLapsedById.entrySet().stream()
-                        .sorted(Comparator.comparingLong(Map.Entry::getValue))
-                        .map(Map.Entry::getKey)
-                        .collect(Collectors.toList());
-                Collections.reverse(threadIds);
-
-                long interval = Settings.getInstance().getThreadDumpInterval() * 60;
-
-                for( Long threadId : threadIds ) {
-                    ThreadInfo threadInfo = infoById.get(threadId);
-                    long cpuTimeLapsed = cpuTimeLapsedById.get(threadId) / 1_000_000_000;
-                    long percentage = (100 * cpuTimeLapsed) / interval;
-
-                    writer.write(String.valueOf(percentage));
-                    writer.write( "% CPU Usage Time Relative To Total Time" );
-                    writer.newLine();
-                    writer.write(formatThreadInfo(threadInfo));
+                    writer.write(threadInfo.toString());
                     writer.newLine();
                     writer.newLine();
                 }
@@ -164,59 +121,7 @@ public class ThreadDumpScheduler {
             LOGGER.info("Thread dump generated: {}", threadDumpFile.getAbsolutePath());
         } catch (IOException e) {
             LOGGER.error(e.getMessage(), e);
-        } catch (Exception e) {
-            LOGGER.error(e.getMessage(), e);
         }
-    }
-
-    /** ThreadInfo.toString() stops after eight frames, hiding the callers involved in a stall. */
-    static String formatThreadInfo(ThreadInfo threadInfo) {
-        StringBuilder dump = new StringBuilder(2048);
-        dump.append('"').append(threadInfo.getThreadName()).append("\" Id=")
-                .append(threadInfo.getThreadId()).append(' ').append(threadInfo.getThreadState());
-        if (threadInfo.getLockInfo() != null) {
-            dump.append(" on ").append(threadInfo.getLockInfo());
-        }
-        if (threadInfo.getLockOwnerName() != null) {
-            dump.append(" owned by \"").append(threadInfo.getLockOwnerName())
-                    .append("\" Id=").append(threadInfo.getLockOwnerId());
-        }
-        if (threadInfo.isSuspended()) dump.append(" (suspended)");
-        if (threadInfo.isInNative()) dump.append(" (in native)");
-        dump.append('\n');
-
-        StackTraceElement[] stack = threadInfo.getStackTrace();
-        MonitorInfo[] monitors = threadInfo.getLockedMonitors();
-        for (int i = 0; i < stack.length; ++i) {
-            dump.append("\tat ").append(stack[i]).append('\n');
-            if (i == 0 && threadInfo.getLockInfo() != null) {
-                switch (threadInfo.getThreadState()) {
-                    case BLOCKED:
-                        dump.append("\t-  blocked on ").append(threadInfo.getLockInfo()).append('\n');
-                        break;
-                    case WAITING:
-                    case TIMED_WAITING:
-                        dump.append("\t-  waiting on ").append(threadInfo.getLockInfo()).append('\n');
-                        break;
-                    default:
-                        break;
-                }
-            }
-            for (MonitorInfo monitor : monitors) {
-                if (monitor.getLockedStackDepth() == i) {
-                    dump.append("\t-  locked ").append(monitor).append('\n');
-                }
-            }
-        }
-
-        LockInfo[] synchronizers = threadInfo.getLockedSynchronizers();
-        if (synchronizers.length > 0) {
-            dump.append("\n\tNumber of locked synchronizers = ").append(synchronizers.length).append('\n');
-            for (LockInfo synchronizer : synchronizers) {
-                dump.append("\t- ").append(synchronizer).append('\n');
-            }
-        }
-        return dump.toString();
     }
 
     public void shutdown() {

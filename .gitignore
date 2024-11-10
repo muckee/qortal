@@ -2,8 +2,6 @@
 /lists/
 /bin/
 /target/
-/codegraph-cache/
-__pycache__/
 /qortal-backup/
 /log.txt.*
 /arbitrary*
@@ -33,12 +31,3 @@ __pycache__/
 /data*
 /src/test/resources/arbitrary/*/.qortal/cache
 apikey.txt
-/.env
-/.m2-local
-qdn-unified-wallet*
-/LiteWalletJNI-*-publish/
-/LiteWalletJNI-*-release/
-/pirate-unified-wallet-qortal-jni-artifacts-*.zip
-/stashi-qortal-jni-*.zip
-qortal.log
-*.gz

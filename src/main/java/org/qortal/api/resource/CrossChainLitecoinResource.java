@@ -14,10 +14,16 @@ import org.qortal.api.ApiErrors;
 import org.qortal.api.ApiExceptionFactory;
 import org.qortal.api.Security;
 import org.qortal.api.model.crosschain.AddressRequest;
-import org.qortal.api.model.crosschain.ForeignCoinStatus;
 import org.qortal.api.model.crosschain.LitecoinSendRequest;
-import org.qortal.crosschain.*;
-import org.qortal.settings.Settings;
+import org.qortal.crosschain.AddressInfo;
+import org.qortal.crosschain.ChainableServer;
+import org.qortal.crosschain.ElectrumX;
+import org.qortal.crosschain.ForeignBlockchainException;
+import org.qortal.crosschain.Litecoin;
+import org.qortal.crosschain.ServerConnectionInfo;
+import org.qortal.crosschain.ServerInfo;
+import org.qortal.crosschain.SimpleTransaction;
+import org.qortal.crosschain.ServerConfigurationInfo;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.GET;
@@ -34,119 +40,6 @@ public class CrossChainLitecoinResource {
 
 	@Context
 	HttpServletRequest request;
-
-
-    @POST
-    @Path("/wallet/public/spend-context")
-    @javax.ws.rs.Produces(MediaType.APPLICATION_JSON)
-    @SecurityRequirement(name = "apiKey")
-    public org.qortal.api.model.crosschain.LocalWalletResponse publicSpendContext(org.qortal.api.model.crosschain.ForeignWalletRequest data) {
-        Security.checkApiCallAllowed(request);
-        try {
-            if (data == null) throw new IllegalArgumentException();
-            return new org.qortal.api.model.crosschain.LocalWalletResponse(LocalWalletSupport.spendContext(Litecoin.getInstance(), data.xpub58, data.expectedChainId));
-        } catch (IllegalArgumentException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
-        } catch (ForeignBlockchainException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE);
-        }
-    }
-
-    @POST
-    @Path("/wallet/public/transaction-status")
-    @javax.ws.rs.Produces(MediaType.APPLICATION_JSON)
-    @SecurityRequirement(name = "apiKey")
-    public org.qortal.api.model.crosschain.LocalWalletResponse publicTransactionStatus(org.qortal.api.model.crosschain.ForeignWalletRequest data) {
-        Security.checkApiCallAllowed(request);
-        try {
-            if (data == null) throw new IllegalArgumentException();
-            return new org.qortal.api.model.crosschain.LocalWalletResponse(LocalWalletSupport.transactionStatus(Litecoin.getInstance(), data.txId, data.expectedChainId));
-        } catch (IllegalArgumentException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
-        } catch (ForeignBlockchainException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE);
-        }
-    }
-
-    @POST
-    @Path("/send/broadcast")
-    @javax.ws.rs.Produces(MediaType.TEXT_PLAIN)
-    @SecurityRequirement(name = "apiKey")
-    public String broadcastSignedSpend(org.qortal.api.model.crosschain.ForeignWalletRequest data) {
-        Security.checkApiCallAllowed(request);
-        try {
-            if (data == null) throw new IllegalArgumentException();
-            return LocalWalletSupport.broadcast(Litecoin.getInstance(), data.rawTransactionHex, data.expectedChainId);
-        } catch (IllegalArgumentException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
-        } catch (ForeignBlockchainException e) {
-            throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE);
-        }
-    }
-
-	@GET
-	@Path("/status")
-	@Operation(
-			summary = "Returns wallet status, connected server count and known server count",
-			description = "Returns the status of the wallet and the number of electrumX servers available/connected",
-			responses = {
-					@ApiResponse(
-							content = @Content(
-									schema = @Schema(
-											implementation = ForeignCoinStatus.class
-									)
-							)
-					)
-			}
-	)
-	public ForeignCoinStatus getWalletStatus() {
-		Litecoin litecoin = Litecoin.getInstance();
-		boolean isEnabled = litecoin != null;
-		int connections = 0;
-		int known = 0;
-		if (isEnabled && litecoin.getBlockchainProvider() instanceof ElectrumX) {
-			connections = ((ElectrumX) litecoin.getBlockchainProvider()).getConnectedServerCount();
-			known = ((ElectrumX) litecoin.getBlockchainProvider()).getKnownServerCount();
-
-		}
-
-		return new ForeignCoinStatus(isEnabled, connections, known);
-	}
-
-	@POST
-	@Path("/start")
-	@Operation(
-			summary = "Start Litecoin Electrum Connections",
-			description = "Start Litecoin Electrum Connections",
-			responses = {
-					@ApiResponse(
-							description = "true if Litecoin Wallet Started",
-							content = @Content(
-									schema = @Schema(
-											type = "string"
-									)
-							)
-					)
-			}
-	)
-	@SecurityRequirement(name = "apiKey")
-	public String startWalletSingleton(
-			@HeaderParam(Security.API_KEY_HEADER) String apiKey) {
-
-		Security.checkApiCallAllowed(request);
-		Settings.getInstance().enableWallet("LTC");
-		Litecoin litecoin = Litecoin.getInstance();
-
-		try {
-			Thread.sleep(100);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-		}
-
-		boolean started = litecoin != null;
-
-		return Boolean.toString(started);
-	}
 
 	@GET
 	@Path("/height")
@@ -333,33 +226,27 @@ public class CrossChainLitecoinResource {
 
 		Litecoin litecoin = Litecoin.getInstance();
 
-		// if the request is using the current p2sh prefix 'M' format, then convert it to the deprecated p2sh prefix '3' format
-		// internally we are using the deprecated format only and changing that standard may put the trade portal at risk due to its dependency on that
-		if( litecoin.isCurrentP2ShAddress(litecoinSendRequest.receivingAddress)) {
-			litecoinSendRequest.receivingAddress = litecoin.convertCurrentP2ShAddress(litecoinSendRequest.receivingAddress);
-		}
-
 		if (!litecoin.isValidAddress(litecoinSendRequest.receivingAddress))
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_ADDRESS);
 
 		if (!litecoin.isValidDeterministicKey(litecoinSendRequest.xprv58))
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_PRIVATE_KEY);
 
-		try {
-			Transaction spendTransaction = litecoin.buildSpend(litecoinSendRequest.xprv58,
+		Transaction spendTransaction = litecoin.buildSpend(litecoinSendRequest.xprv58,
 				litecoinSendRequest.receivingAddress,
 				litecoinSendRequest.litecoinAmount,
 				litecoinSendRequest.feePerByte);
 
-			if (spendTransaction == null)
-				throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_BALANCE_ISSUE);
+		if (spendTransaction == null)
+			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_BALANCE_ISSUE);
 
+		try {
 			litecoin.broadcastTransaction(spendTransaction);
-			return spendTransaction.getTxId().toString();
 		} catch (ForeignBlockchainException e) {
-			throw ApiExceptionFactory.INSTANCE.createCustomException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE, e.getMessage());
+			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE);
 		}
 
+		return spendTransaction.getTxId().toString();
 	}
 
 	@GET
@@ -533,7 +420,7 @@ public class CrossChainLitecoinResource {
 			}
 
 	)
-	@ApiErrors({ApiError.INVALID_DATA, ApiError.UNAUTHORIZED})
+	@ApiErrors({ApiError.INVALID_DATA})
 	@SecurityRequirement(name = "apiKey")
 	public ServerConnectionInfo setCurrentServer(@HeaderParam(Security.API_KEY_HEADER) String apiKey, ServerInfo serverInfo) {
 		Security.checkApiCallAllowed(request);
@@ -541,14 +428,7 @@ public class CrossChainLitecoinResource {
 		if( serverInfo.getConnectionType() == null ||
 				serverInfo.getHostName() == null) throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_DATA);
 		try {
-			ServerConnectionInfo serverConnectionInfo = CrossChainUtils.setCurrentServer(Litecoin.getInstance(), serverInfo);
-
-			if( serverConnectionInfo != null ) {
-				return serverConnectionInfo;
-			}
-			else {
-				throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.UNAUTHORIZED);
-			}
+			return CrossChainUtils.setCurrentServer( Litecoin.getInstance(), serverInfo );
 		}
 		catch (IllegalArgumentException e) {
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_DATA);
@@ -660,10 +540,10 @@ public class CrossChainLitecoinResource {
 	}
 
 	@GET
-	@Path("/feerequired")
+	@Path("/feeceiling")
 	@Operation(
-			summary = "The total fee required for unlocking LTC to the trade offer creator.",
-			description = "This is in sats for a transaction that is approximately 309 bytes in size.",
+			summary = "Returns Litecoin fee per Kb.",
+			description = "Returns Litecoin fee per Kb.",
 			responses = {
 					@ApiResponse(
 							content = @Content(
@@ -674,21 +554,17 @@ public class CrossChainLitecoinResource {
 					)
 			}
 	)
-	public String getLitecoinFeeRequired() {
+	public String getLitecoinFeeCeiling() {
 		Litecoin litecoin = Litecoin.getInstance();
 
-		try {
-			return String.valueOf(org.qortal.crosschain.BitcoinyHtlcFees.fundingReserve(litecoin, null));
-		} catch (ForeignBlockchainException e) {
-			throw ApiExceptionFactory.INSTANCE.createCustomException(request, ApiError.FOREIGN_BLOCKCHAIN_NETWORK_ISSUE, e.getMessage());
-		}
+		return String.valueOf(litecoin.getFeeCeiling());
 	}
 
 	@POST
-	@Path("/updatefeerequired")
+	@Path("/updatefeeceiling")
 	@Operation(
-			summary = "The total fee required for unlocking LTC to the trade offer creator.",
-			description = "Configured absolute HTLC spending-fee floor in atomic coin units; the current required reserve can be higher.",
+			summary = "Sets Litecoin fee ceiling.",
+			description = "Sets Litecoin fee ceiling.",
 			requestBody = @RequestBody(
 					required = true,
 					content = @Content(
@@ -707,13 +583,13 @@ public class CrossChainLitecoinResource {
 			}
 	)
 	@ApiErrors({ApiError.INVALID_PRIVATE_KEY, ApiError.INVALID_CRITERIA})
-	public String setLitecoinFeeRequired(@HeaderParam(Security.API_KEY_HEADER) String apiKey, String fee) {
+	public String setLitecoinFeeCeiling(@HeaderParam(Security.API_KEY_HEADER) String apiKey, String fee) {
 		Security.checkApiCallAllowed(request);
 
 		Litecoin litecoin = Litecoin.getInstance();
 
 		try {
-			return CrossChainUtils.setFeeRequired(litecoin, fee);
+			return CrossChainUtils.setFeeCeiling(litecoin, fee);
 		}
 		catch (IllegalArgumentException e) {
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);

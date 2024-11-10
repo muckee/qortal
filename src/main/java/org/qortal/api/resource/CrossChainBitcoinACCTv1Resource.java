@@ -20,7 +20,6 @@ import org.qortal.crosschain.AcctMode;
 import org.qortal.crosschain.BitcoinACCTv1;
 import org.qortal.crosschain.Bitcoiny;
 import org.qortal.crypto.Crypto;
-import org.qortal.crosschain.TradeBacking;
 import org.qortal.data.at.ATData;
 import org.qortal.data.crosschain.CrossChainTradeData;
 import org.qortal.data.transaction.BaseTransactionData;
@@ -105,7 +104,7 @@ public class CrossChainBitcoinACCTv1Resource {
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_DATA);
 
 		// funding amount must exceed initial + final
-		if (!TradeBacking.covers(tradeRequest.fundingQortAmount, tradeRequest.qortAmount, 2))
+		if (tradeRequest.fundingQortAmount <= tradeRequest.qortAmount)
 			throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_DATA);
 
 		if (tradeRequest.bitcoinAmount <= 0)
@@ -195,7 +194,7 @@ public class CrossChainBitcoinACCTv1Resource {
 			ATData atData = fetchAtDataWithChecking(repository, tradeRequest.atAddress);
 			CrossChainTradeData crossChainTradeData = BitcoinACCTv1.getInstance().populateTradeData(repository, atData);
 
-			if (!TradeBacking.usable(atData, crossChainTradeData, AcctMode.OFFERING))
+			if (crossChainTradeData.mode != AcctMode.OFFERING)
 				throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
 
 			// Does supplied public key match trade public key?
@@ -285,8 +284,7 @@ public class CrossChainBitcoinACCTv1Resource {
 			ATData atData = fetchAtDataWithChecking(repository, secretRequest.atAddress);
 			CrossChainTradeData crossChainTradeData = BitcoinACCTv1.getInstance().populateTradeData(repository, atData);
 
-			if (!TradeBacking.usable(atData, crossChainTradeData, AcctMode.TRADING)
-					|| !TradeBacking.hasRedemptionWindow(repository, crossChainTradeData))
+			if (crossChainTradeData.mode != AcctMode.TRADING)
 				throw ApiExceptionFactory.INSTANCE.createException(request, ApiError.INVALID_CRITERIA);
 
 			String partnerAddress = Crypto.toAddress(partnerPublicKey);
